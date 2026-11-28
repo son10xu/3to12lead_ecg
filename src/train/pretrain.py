@@ -23,8 +23,8 @@ from .config import TrainConfig
 from .trainer import ECGTrainer
 from .evaluator import ECGEvaluator
 
-from model.ssl import ECGPretrainModel
-from model.loss import ECGTotalLoss
+from model.ssl.pretrain_model import ECGPretrainModel
+from model.loss.total_loss import ECGTotalLoss
 
 
 # ======================================================
