@@ -136,6 +136,28 @@ class CODE15Dataset(Dataset):
         self.records = []
         seen_exam_ids = set()
 
+        # Data Quality Control
+        invalid_exam_ids = set()
+
+        invalid_path = os.environ.get("CODE15_INVALID_CSV")
+
+        if invalid_path:
+            invalid_path = Path(invalid_path)
+
+            if not invalid_path.is_file():
+                raise FileNotFoundError(invalid_path)
+
+            invalid_df = pd.read_csv(invalid_path)
+
+            invalid_exam_ids = set(
+                invalid_df["exam_id"].astype("int64")
+            )
+
+            print(
+                f"[QC] Loaded {len(invalid_exam_ids)} "
+                "invalid ECG IDs"
+            )
+
         for file_idx, path in enumerate(self.hdf5_files):
 
             with h5py.File(path, "r") as f:
@@ -174,7 +196,7 @@ class CODE15Dataset(Dataset):
                     exam_id = int(exam_id)
 
                     # Ignore dummy record
-                    if exam_id == 0:
+                    if exam_id == 0 or exam_id in invalid_exam_ids:
                         continue
 
                     if exam_id in seen_exam_ids:
