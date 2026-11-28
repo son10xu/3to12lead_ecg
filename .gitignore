@@ -1,0 +1,30 @@
+# Virtual environment
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Dataset
+data/
+
+# Checkpoints
+checkpoint/
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+
+# Training outputs
+runs/
+*.log
+
+# IDE
+.vscode/
+.idea/
+
+# Credentials
+.env
+kaggle.json
