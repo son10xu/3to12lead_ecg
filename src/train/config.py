@@ -1,7 +1,7 @@
+
 from dataclasses import dataclass, asdict
 from pathlib import Path
 import json
-import os
 
 import torch
 
@@ -141,14 +141,11 @@ class TrainConfig:
 
     log_every_steps: int = 10
     use_tensorboard: bool = True
-
-    # ==================================================
-    # 13. Checkpoint
-    # ==================================================
+# ==================================================
+# 13. Checkpoint
+# ==================================================
 
     save_every_epochs: int = 1
-
-    # 0 = disable step-based checkpoint
     save_every_steps: int = 500
 
     resume: bool = False
@@ -176,11 +173,6 @@ class TrainConfig:
 
     @property
     def torch_device(self) -> torch.device:
-
-        if int(os.environ.get("WORLD_SIZE", "1")) > 1:
-            if self.device == "cpu":
-                raise ValueError("DDP requires CUDA")
-            return torch.device("cuda", int(os.environ["LOCAL_RANK"]))
 
         if self.device == "auto":
             return torch.device(
@@ -213,7 +205,7 @@ class TrainConfig:
 
     @property
     def effective_batch_size(self) -> int:
-        return self.batch_size * self.grad_accum_steps * int(os.environ.get("WORLD_SIZE", "1"))
+        return self.batch_size * self.grad_accum_steps
 
     @property
     def loss_weights(self) -> dict:
@@ -512,7 +504,7 @@ class TrainConfig:
 
         if self.torch_device.type == "cuda":
 
-            gpu = torch.cuda.get_device_properties(self.torch_device)
+            gpu = torch.cuda.get_device_properties(0)
 
             print(f"{'gpu_name':25s}: {gpu.name}")
 
