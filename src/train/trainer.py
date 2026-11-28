@@ -106,12 +106,14 @@ class ECGTrainer:
         # ==============================================
         # Mixed Precision
         # ==============================================
-
         self.scaler = torch.amp.GradScaler(
             "cuda",
             enabled=config.use_grad_scaler,
+            init_scale=4096.0,
+            growth_factor=2.0,
+            backoff_factor=0.5,
+            growth_interval=2000,
         )
-
         if self.device.type == "cuda":
 
             torch.backends.cuda.matmul.allow_tf32 = (
