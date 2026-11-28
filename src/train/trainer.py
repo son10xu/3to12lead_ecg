@@ -1,4 +1,3 @@
-
 import math
 import time
 import random
@@ -8,6 +7,9 @@ import numpy as np
 import torch
 
 from .config import TrainConfig
+from .distributed import is_distributed, get_rank, get_world_size, is_main_process, reduce_sum, barrier
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
 from .masking import RandomLeadMasking
 from .checkpoint import CheckpointManager
 
@@ -44,6 +46,7 @@ class ECGTrainer:
 
         self.model = model.to(self.device)
         self.criterion = criterion.to(self.device)
+        self.forward_model = DDP(self.model, device_ids=[self.device.index], output_device=self.device.index) if is_distributed() else self.model
 
         self.train_loader = train_loader
 
@@ -60,7 +63,7 @@ class ECGTrainer:
 
         self.mask_generator = torch.Generator(
             device=self.device
-        ).manual_seed(config.seed + 1)
+        ).manual_seed(config.seed + 1 + 100003 * get_rank())
 
         self.data_generator = getattr(
             train_loader,
@@ -158,7 +161,7 @@ class ECGTrainer:
 
         self.writer = None
 
-        if config.use_tensorboard:
+        if config.use_tensorboard and is_main_process():
 
             try:
 
@@ -179,6 +182,9 @@ class ECGTrainer:
         # ==============================================
         # Resume
         # ==============================================
+
+        if is_distributed():
+            self.set_seed(config.seed + 100003 * get_rank())
 
         if config.resume:
 
@@ -360,7 +366,7 @@ class ECGTrainer:
         # Model forward can use mixed precision.
         with self.autocast_context():
 
-            output = self.model(x, mask)
+            output = self.forward_model(x, mask)
 
         # All losses are computed outside autocast.
         # Existing loss modules cast inputs to FP32.
@@ -372,7 +378,9 @@ class ECGTrainer:
 
             losses = self.criterion(output)
 
-        if not torch.isfinite(losses["total"]).item():
+        bad = (~torch.isfinite(losses["total"])).to(torch.int32)
+        reduce_sum(bad)
+        if bad.item():
 
             raise FloatingPointError(
                 f"Non-finite loss at "
@@ -408,6 +416,11 @@ class ECGTrainer:
             raise ValueError(
                 "No missing leads in accumulation window."
             )
+
+        if is_distributed():
+            count = torch.tensor(total_missing, device=self.device, dtype=torch.float64)
+            reduce_sum(count)
+            total_missing = count.item() / get_world_size()
 
         # Unscale gradients before normalization
         # and gradient clipping.
@@ -466,6 +479,10 @@ class ECGTrainer:
 
         if step_success:
 
+            if is_distributed():
+                # Rank 0 BatchNorm buffers are authoritative.
+                for buffer in self.model.student.buffers():
+                    dist.broadcast(buffer, src=0)
             self.model.update_teacher()
 
             if self.scheduler is not None:
@@ -519,30 +536,20 @@ class ECGTrainer:
     ):
 
         state = self.epoch_state
-
-        for key in self.LOSS_KEYS:
-
-            state["loss_sums"][key] += (
-                losses[key].detach().item()
-                * num_missing
-            )
-
-        state["num_missing"] += num_missing
-
-        state["num_samples"] += mask.shape[0]
-
-        state["num_batches"] += 1
-
         counts = mask.sum(dim=-1)
-
-        histogram = torch.bincount(
-            counts,
-            minlength=self.config.num_leads + 1,
-        ).cpu().tolist()
-
-        for k, count in enumerate(histogram):
-
-            state["missing_histogram"][k] += count
+        histogram = torch.bincount(counts, minlength=self.config.num_leads + 1)
+        values = torch.stack([losses[key].detach().double() * num_missing for key in self.LOSS_KEYS])
+        packed = torch.cat([values, torch.tensor([num_missing, mask.shape[0]], device=self.device, dtype=torch.float64), histogram.double()])
+        reduce_sum(packed)
+        values = packed.tolist()
+        n = len(self.LOSS_KEYS)
+        for i, key in enumerate(self.LOSS_KEYS):
+            state["loss_sums"][key] += values[i]
+        state["num_missing"] += int(values[n])
+        state["num_samples"] += int(values[n+1])
+        state["num_batches"] += 1
+        for k, count in enumerate(values[n+2:]):
+            state["missing_histogram"][k] += int(count)
 
     def get_epoch_metrics(self):
 
@@ -949,6 +956,10 @@ class ECGTrainer:
             time.perf_counter() - start_time
         )
 
+        if is_distributed():
+            duration = torch.tensor(elapsed, device=self.device, dtype=torch.float64)
+            dist.all_reduce(duration, op=dist.ReduceOp.MAX)
+            elapsed = duration.item()
         metrics = self.get_epoch_metrics()
 
         session_samples = (
@@ -969,6 +980,11 @@ class ECGTrainer:
         metrics["peak_vram_mib"] = (
             self.get_peak_memory()
         )
+
+        if is_distributed():
+            peak = torch.tensor(metrics["peak_vram_mib"], device=self.device, dtype=torch.float64)
+            dist.all_reduce(peak, op=dist.ReduceOp.MAX)
+            metrics["peak_vram_mib"] = peak.item()
 
         metrics["learning_rate"] = (
             self.get_learning_rate()
@@ -1117,9 +1133,11 @@ class ECGTrainer:
                     and should_evaluate
                 ):
 
-                    val_metrics = evaluator.evaluate(
-                        self.model
-                    )
+                    val_metrics = evaluator.evaluate(self.model) if is_main_process() else None
+                    if is_distributed():
+                        payload = [val_metrics]
+                        dist.broadcast_object_list(payload, src=0)
+                        val_metrics = payload[0]
 
                     val_metrics["epoch"] = (
                         completed_epoch

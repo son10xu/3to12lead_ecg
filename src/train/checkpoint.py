@@ -1,4 +1,3 @@
-
 import os
 import math
 import random
@@ -8,6 +7,8 @@ import numpy as np
 import torch
 
 from .config import TrainConfig
+from .distributed import is_distributed, get_rank, get_world_size, is_main_process, barrier
+import torch.distributed as dist
 
 
 class CheckpointManager:
@@ -62,7 +63,7 @@ class CheckpointManager:
             "torch": torch.get_rng_state(),
 
             "cuda": (
-                torch.cuda.get_rng_state_all()
+                ([torch.cuda.get_rng_state()] if is_distributed() else torch.cuda.get_rng_state_all())
                 if torch.cuda.is_available()
                 else None
             ),
@@ -99,7 +100,9 @@ class CheckpointManager:
             and cuda_state is not None
         ):
 
-            if len(cuda_state) == torch.cuda.device_count():
+            if is_distributed():
+                torch.cuda.set_rng_state(cuda_state[0].cpu())
+            elif len(cuda_state) == torch.cuda.device_count():
 
                 torch.cuda.set_rng_state_all([
                     s.cpu() for s in cuda_state
@@ -186,9 +189,21 @@ class CheckpointManager:
             else self.best_metric
         )
 
+        rank_states = None
+        if is_distributed():
+            local = {"rng_state": self.get_rng_state(), "mask_generator": mask_generator.get_state() if mask_generator is not None else None, "data_generator": data_generator.get_state() if data_generator is not None else None}
+            rank_states = [None] * get_world_size()
+            dist.all_gather_object(rank_states, local)
+            self.best_metric = new_best_metric
+            if not is_main_process():
+                barrier()
+                return improved
+
         state = {
 
-            "version": 1,
+            "version": 2,
+            "world_size": get_world_size(),
+            "rank_states": rank_states,
 
             # Training progress
             "epoch": epoch,
@@ -275,6 +290,7 @@ class CheckpointManager:
             f"Step: {global_step}"
         )
 
+        barrier()
         return improved
 
     # ==================================================
@@ -400,9 +416,13 @@ class CheckpointManager:
             weights_only=True,
         )
 
-        self.validate_config(
-            checkpoint["config"]
-        )
+        self.validate_config(checkpoint["config"])
+        if checkpoint.get("world_size", 1) != get_world_size():
+            raise ValueError("Resume requires same world size")
+        if checkpoint["config"].get("precision") != self.config.precision:
+            raise ValueError("Resume requires same precision")
+        if is_distributed():
+            checkpoint.update(checkpoint["rank_states"][get_rank()])
 
         # Restore Student and Teacher
         model.load_state_dict(

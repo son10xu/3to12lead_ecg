@@ -1,4 +1,3 @@
-
 import argparse
 import json
 import math
@@ -20,6 +19,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from .config import TrainConfig
+from .distributed import setup_distributed, cleanup_distributed, is_main_process, barrier, get_world_size, get_rank
+from torch.utils.data.distributed import DistributedSampler
 from .trainer import ECGTrainer
 from .evaluator import ECGEvaluator
 
@@ -269,9 +270,7 @@ def build_config(args):
 
         config.checkpoint_path = args.resume
 
-    if config.num_workers == 0:
-
-        config.persistent_workers = False
+    config.persistent_workers = False
 
     if config.torch_device.type == "cpu":
 
@@ -532,11 +531,18 @@ def build_dataloaders(
 
         common_kwargs["prefetch_factor"] = 2
 
+    sampler = None
+    if get_world_size() > 1:
+        if len(train_dataset) % get_world_size():
+            raise ValueError("DDP requires train sample count divisible by world size; use an even --max-train-samples")
+        sampler = DistributedSampler(train_dataset, shuffle=config.shuffle, seed=config.seed, drop_last=False)
+
     train_loader = DataLoader(
 
         train_dataset,
 
-        shuffle=config.shuffle,
+        shuffle=config.shuffle if sampler is None else False,
+        sampler=sampler,
 
         drop_last=config.drop_last,
 
@@ -1238,10 +1244,9 @@ def main():
 
     config.create_directories()
 
-    prepare_checkpoints(
-        config,
-        args,
-    )
+    if is_main_process():
+        prepare_checkpoints(config, args)
+    barrier()
 
     ECGTrainer.set_seed(
         config.seed
@@ -1251,7 +1256,8 @@ def main():
 
     print_environment(config)
 
-    config.save_json()
+    if is_main_process():
+        config.save_json()
 
     start_time = time.perf_counter()
 
@@ -1334,6 +1340,9 @@ def main():
     # ==============================================
     # Save History
     # ==============================================
+
+    if not is_main_process():
+        return
 
     save_json(
         history,
@@ -1514,4 +1523,11 @@ def main():
 
 if __name__ == "__main__":
 
-    main()
+    setup_distributed()
+    if not is_main_process():
+        import sys, os
+        sys.stdout = open(os.devnull, "w")
+    try:
+        main()
+    finally:
+        cleanup_distributed()
