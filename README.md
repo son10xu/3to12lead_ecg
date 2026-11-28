@@ -66,3 +66,4 @@ The default `--finetune-mode full` keeps full encoder fine-tuning.
 Use a separate output directory, such as `--out runs/recon_lora`.
 LoRA checkpoints are saved as `lora_best.pt` with rank/alpha metadata.
 Load for inference with `recon.checkpoint.load_reconstruction(path, device='cpu')`.
+# 3to12lead_ecg
