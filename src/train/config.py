@@ -1,4 +1,3 @@
-
 from dataclasses import dataclass, asdict
 from pathlib import Path
 import json
@@ -101,11 +100,13 @@ class TrainConfig:
     # 9. Loss Weights
     # ==================================================
 
-    lambda_time: float = 1.0
-    lambda_freq: float = 5.0
-    lambda_latent: float = 0.1
+    lambda_time: float = 2.0
+    lambda_freq: float = 25.0
+    lambda_latent: float = 1.0
     lambda_diff: float = 5.0
-    lambda_mse: float = 2.0
+    lambda_mse: float = 0.5
+    lambda_phys: float = 0.5
+    phys_warmup_steps: int = 2000
 
     # ==================================================
     # 10. Device and Precision
@@ -141,9 +142,10 @@ class TrainConfig:
 
     log_every_steps: int = 10
     use_tensorboard: bool = True
-# ==================================================
-# 13. Checkpoint
-# ==================================================
+
+    # ==================================================
+    # 13. Checkpoint
+    # ==================================================
 
     save_every_epochs: int = 1
     save_every_steps: int = 500
@@ -216,6 +218,7 @@ class TrainConfig:
             "latent": self.lambda_latent,
             "diff": self.lambda_diff,
             "mse": self.lambda_mse,
+            "phys": self.lambda_phys,
         }
 
     # ==================================================
@@ -336,6 +339,11 @@ class TrainConfig:
         if sum(self.loss_weights.values()) <= 0:
             raise ValueError(
                 "At least one loss weight must be positive."
+            )
+
+        if self.phys_warmup_steps < 0:
+            raise ValueError(
+                "phys_warmup_steps cannot be negative."
             )
 
         # Device
