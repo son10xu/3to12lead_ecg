@@ -201,6 +201,32 @@ def parse_args():
         action="store_true",
     )
 
+    parser.add_argument(
+        "--encoder-ablation",
+        type=str,
+        default=None,
+        choices=[
+            "full",
+            "no_fusion_add",
+            "no_fusion_concat",
+            "no_transformer",
+            "no_embedding",
+            "cnn_only",
+            "no_cnn2d",
+            "no_cnn1d",
+        ],
+        help="Preset cắt giảm kiến trúc ECGEncoder",
+    )
+    parser.add_argument("--no-cnn1d", action="store_true")
+    parser.add_argument("--no-cnn2d", action="store_true")
+    parser.add_argument("--no-fusion", action="store_true")
+    parser.add_argument("--fusion-mode", choices=["add", "concat"], default=None)
+    parser.add_argument("--no-embedding", action="store_true")
+    parser.add_argument("--no-transformer", action="store_true")
+    parser.add_argument("--scheduler", choices=["constant", "cosine"], default=None)
+    parser.add_argument("--lambda-phys", type=float, default=None)
+    parser.add_argument("--phys-warmup-steps", type=int, default=None)
+
     return parser.parse_args()
 
 
@@ -263,6 +289,28 @@ def build_config(args):
     if args.no_tensorboard:
 
         config.use_tensorboard = False
+
+    if args.encoder_ablation is not None:
+        config.apply_encoder_ablation(args.encoder_ablation)
+
+    if args.no_cnn1d:
+        config.use_cnn1d = False
+    if args.no_cnn2d:
+        config.use_cnn2d = False
+    if args.no_fusion:
+        config.use_fusion = False
+    if args.fusion_mode is not None:
+        config.fusion_mode = args.fusion_mode
+    if args.no_embedding:
+        config.use_embedding = False
+    if args.no_transformer:
+        config.use_transformer = False
+    if args.scheduler is not None:
+        config.scheduler = args.scheduler
+    if args.lambda_phys is not None:
+        config.lambda_phys = args.lambda_phys
+    if args.phys_warmup_steps is not None:
+        config.phys_warmup_steps = args.phys_warmup_steps
 
     if args.resume is not None:
 
@@ -608,8 +656,11 @@ def build_model(config):
 
     print("\n===== Building Model =====")
 
+    print(f"Encoder kwargs: {config.encoder_kwargs}")
+
     model = ECGPretrainModel(
         momentum=config.ema_momentum,
+        encoder_kwargs=config.encoder_kwargs,
     )
 
     total_params = sum(

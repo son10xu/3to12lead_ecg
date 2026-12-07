@@ -12,14 +12,18 @@ class ECGStudent(nn.Module):
         num_leads=12,
         signal_length=4096,
         dim=512,
-        predictor_hidden_dim=1024
+        predictor_hidden_dim=1024,
+        encoder_kwargs=None,
     ):
         super().__init__()
+
+        encoder_kwargs = dict(encoder_kwargs or {})
 
         self.encoder = ECGEncoder(
             num_leads=num_leads,
             signal_length=signal_length,
-            dim=dim
+            dim=dim,
+            **encoder_kwargs,
         )
 
         self.decoder = ECGDecoder(
@@ -33,21 +37,11 @@ class ECGStudent(nn.Module):
         )
 
     def forward(self, x, mask):
-
-        mask = mask.to(
-            device=x.device,
-            dtype=torch.bool
-        )
-
+        mask = mask.to(device=x.device, dtype=torch.bool)
         z = self.encoder(x, mask)
-
         z_missing = z[mask]
-
         z_pred = self.predictor(z_missing)
-
-        x_pred = self.decoder(
-            z_missing.transpose(1, 2)
-        )
+        x_pred = self.decoder(z_missing.transpose(1, 2))
 
         return {
             "latent": z,
@@ -57,9 +51,5 @@ class ECGStudent(nn.Module):
         }
 
     def reconstruct(self, x, mask):
-
         z = self.encoder(x, mask)
-
-        return self.decoder.reconstruct(
-            z, x, mask
-        )
+        return self.decoder.reconstruct(z, x, mask)
