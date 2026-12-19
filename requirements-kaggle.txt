@@ -1,0 +1,7 @@
+# Keep the CUDA-enabled PyTorch supplied by the Kaggle runtime.
+numpy
+pandas
+scipy
+wfdb
+scikit-learn
+matplotlib

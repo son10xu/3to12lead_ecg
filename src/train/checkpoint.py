@@ -191,7 +191,11 @@ class CheckpointManager:
 
         rank_states = None
         if is_distributed():
-            local = {"rng_state": self.get_rng_state(), "mask_generator": mask_generator.get_state() if mask_generator is not None else None, "data_generator": data_generator.get_state() if data_generator is not None else None}
+            local = {
+                "rng_state": self.get_rng_state(),
+                "mask_generator": mask_generator.get_state() if mask_generator is not None else None,
+                "data_generator": data_generator.get_state() if data_generator is not None else None,
+            }
             rank_states = [None] * get_world_size()
             dist.all_gather_object(rank_states, local)
             self.best_metric = new_best_metric
@@ -338,13 +342,6 @@ class CheckpointManager:
             # EMA
             "ema_momentum",
 
-            # Loss
-            "lambda_time",
-            "lambda_freq",
-            "lambda_latent",
-            "lambda_diff",
-            "lambda_mse",
-
             # Evaluation
             "val_seed",
             "eval_all_missing_counts",
@@ -368,6 +365,25 @@ class CheckpointManager:
                     f"Checkpoint config mismatch: {key}\n"
                     f"Saved: {saved_config[key]}\n"
                     f"Current: {current_config[key]}"
+                )
+
+        # Allow updating loss weights / physics warm-up when resuming
+        loss_keys = (
+            "lambda_time",
+            "lambda_freq",
+            "lambda_latent",
+            "lambda_diff",
+            "lambda_mse",
+            "lambda_phys",
+            "phys_warmup_steps",
+        )
+        for key in loss_keys:
+            old_val = saved_config.get(key, None)
+            new_val = current_config.get(key, None)
+            if old_val != new_val:
+                print(
+                    f"[CHECKPOINT] Loss config updated: {key} "
+                    f"({old_val} -> {new_val})"
                 )
 
         if (

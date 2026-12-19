@@ -23,11 +23,13 @@ class ECGTrainer:
         "latent",
         "diff",
         "mse",
+        "phys",
         "weighted_time",
         "weighted_freq",
         "weighted_latent",
         "weighted_diff",
         "weighted_mse",
+        "weighted_phys",
     )
 
     def __init__(
@@ -143,6 +145,14 @@ class ECGTrainer:
         self.global_step = 0
 
         self.skipped_steps = 0
+
+        # Physics loss warm-up state
+        self.phys_start_step = 0
+        self.phys_warmup_steps = getattr(
+            config,
+            "phys_warmup_steps",
+            2000,
+        )
 
         # ==============================================
         # Training History
@@ -292,6 +302,21 @@ class ECGTrainer:
 
         return self.optimizer.param_groups[0]["lr"]
 
+    def get_phys_scale(self):
+
+        if getattr(self.config, "lambda_phys", 0.0) <= 0.0:
+            return 0.0
+
+        if self.phys_warmup_steps <= 0:
+            return 1.0
+
+        progress = (
+            (self.global_step - self.phys_start_step)
+            / float(self.phys_warmup_steps)
+        )
+
+        return max(0.0, min(1.0, progress))
+
     def get_peak_memory(self):
 
         if self.device.type != "cuda":
@@ -370,13 +395,17 @@ class ECGTrainer:
 
         # All losses are computed outside autocast.
         # Existing loss modules cast inputs to FP32.
+        phys_scale = self.get_phys_scale()
 
         with torch.autocast(
             device_type=self.device.type,
             enabled=False,
         ):
 
-            losses = self.criterion(output)
+            losses = self.criterion(
+                output,
+                phys_scale=phys_scale,
+            )
 
         bad = (~torch.isfinite(losses["total"])).to(torch.int32)
         reduce_sum(bad)
@@ -546,9 +575,9 @@ class ECGTrainer:
         for i, key in enumerate(self.LOSS_KEYS):
             state["loss_sums"][key] += values[i]
         state["num_missing"] += int(values[n])
-        state["num_samples"] += int(values[n+1])
+        state["num_samples"] += int(values[n + 1])
         state["num_batches"] += 1
-        for k, count in enumerate(values[n+2:]):
+        for k, count in enumerate(values[n + 2:]):
             state["missing_histogram"][k] += int(count)
 
     def get_epoch_metrics(self):
@@ -618,6 +647,7 @@ class ECGTrainer:
         )
 
         lr = self.get_learning_rate()
+        phys_scale = self.get_phys_scale()
 
         memory = self.get_peak_memory()
 
@@ -634,6 +664,7 @@ class ECGTrainer:
             f"Latent {values['latent']:.6f} | "
             f"Diff {values['diff']:.6f} | "
             f"MSE {values['mse']:.6f} | "
+            f"Phys {values['phys']:.6f} ({phys_scale:.2f}) | "
             f"Grad {grad_norm:.4f} | "
             f"LR {lr:.2e} | "
             f"VRAM {memory:.1f} MiB",
@@ -651,6 +682,12 @@ class ECGTrainer:
                 value,
                 self.global_step,
             )
+
+        self.writer.add_scalar(
+            "loss/phys_scale",
+            phys_scale,
+            self.global_step,
+        )
 
         self.writer.add_scalar(
             "optimizer/learning_rate",
@@ -690,6 +727,10 @@ class ECGTrainer:
 
         self.history["_skipped_steps"] = (
             self.skipped_steps
+        )
+
+        self.history["_phys_start_step"] = (
+            self.phys_start_step
         )
 
         scaler = (
@@ -758,9 +799,19 @@ class ECGTrainer:
             self.empty_epoch_state(),
         )
 
+        # Backward compatibility with older checkpoints lacking phys/weighted_phys
+        for key in self.LOSS_KEYS:
+            self.epoch_state["loss_sums"].setdefault(key, 0.0)
+
         self.skipped_steps = self.history.pop(
             "_skipped_steps",
             0,
+        )
+
+        # When resuming from an older checkpoint, start physics warm-up from current global_step
+        self.phys_start_step = self.history.pop(
+            "_phys_start_step",
+            self.global_step,
         )
 
         if not (
@@ -792,7 +843,8 @@ class ECGTrainer:
         print(
             f"[RESUME] Epoch: {self.epoch + 1} | "
             f"Next batch: {self.batch_idx} | "
-            f"Global step: {self.global_step}"
+            f"Global step: {self.global_step} | "
+            f"Phys warm-up start: {self.phys_start_step}"
         )
 
     # ==================================================

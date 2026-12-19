@@ -1,5 +1,7 @@
 # PhysioDual-Recon — 3-to-12-lead ECG reconstruction
 
+**Kaggle:** Xem [hướng dẫn fine-tune 3 → 12 leads](KAGGLE.md) cho pipeline hiện tại trong `src/finetune`. Các đường dẫn `recon/` và `scripts/` trong phần mô tả cũ bên dưới không có trong checkout này.
+
 Research implementation based on the *user-provided* original PhysioDual source and 12-lead SSL student checkpoint `last.pt`. **No reconstruction training results are claimed.**
 
 ## Architecture

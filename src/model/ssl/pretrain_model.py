@@ -68,6 +68,15 @@ class ECGPretrainModel(nn.Module):
         # Ground-truth missing waveforms
         x_target = x[mask].detach()
 
+        # Reassemble 12-lead tensor (B, 12, L) for physical constraints:
+        # - Observed leads (~mask): anchored to Ground Truth x
+        # - Missing leads (mask): filled with Student predictions (gradient preserved)
+        waveform_pred = student_output["waveform_pred"]
+        waveform_12_pred = x.detach().float().masked_scatter(
+            mask.unsqueeze(-1).expand_as(x),
+            waveform_pred.float(),
+        )
+
         return {
             "latent_pred":
                 student_output["latent_pred"],
@@ -76,10 +85,13 @@ class ECGPretrainModel(nn.Module):
                 z_target.detach(),
 
             "waveform_pred":
-                student_output["waveform_pred"],
+                waveform_pred,
 
             "waveform_target":
                 x_target,
+
+            "waveform_12_pred":
+                waveform_12_pred,
 
             "mask": mask
         }

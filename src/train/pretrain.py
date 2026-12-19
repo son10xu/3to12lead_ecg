@@ -682,6 +682,8 @@ def build_criterion(config):
         lambda_diff=config.lambda_diff,
 
         lambda_mse=config.lambda_mse,
+
+        lambda_phys=config.lambda_phys,
     )
 
     print("\n===== Loss Weights =====")
@@ -691,6 +693,8 @@ def build_criterion(config):
         print(
             f"{key:15s}: {value}"
         )
+
+    print(f"{'phys_warmup':15s}: {config.phys_warmup_steps} steps")
 
     return criterion
 
@@ -858,6 +862,7 @@ def plot_training_history(
         "latent",
         "diff",
         "mse",
+        "phys",
     )
 
     epochs = [
@@ -866,9 +871,9 @@ def plot_training_history(
     ]
 
     fig, axes = plt.subplots(
-        3,
+        4,
         2,
-        figsize=(14, 12),
+        figsize=(14, 15),
     )
 
     for ax, key in zip(
@@ -877,7 +882,7 @@ def plot_training_history(
     ):
 
         values = [
-            row[key]
+            row.get(key, 0.0)
             for row in train_history
         ]
 
@@ -898,6 +903,8 @@ def plot_training_history(
 
         ax.grid(alpha=0.3)
 
+    axes.flat[-1].axis("off")
+
     fig.tight_layout()
 
     fig.savefig(
@@ -915,6 +922,7 @@ def plot_training_history(
         "weighted_latent",
         "weighted_diff",
         "weighted_mse",
+        "weighted_phys",
     )
 
     fig, ax = plt.subplots(
@@ -928,7 +936,7 @@ def plot_training_history(
             epochs,
 
             [
-                row[key]
+                row.get(key, 0.0)
                 for row in train_history
             ],
 

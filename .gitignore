@@ -19,6 +19,7 @@ checkpoints/
 
 # Training outputs
 runs/
+results/
 *.log
 
 # IDE

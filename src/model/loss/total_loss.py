@@ -81,7 +81,7 @@ class ECGTotalLoss(nn.Module):
             waveform_target
         )
 
-        # Physics constraint loss (tự bỏ qua an toàn nếu output chưa có waveform_12_pred)
+        # Physics constraint loss (skipped safely if waveform_12_pred is not provided)
         if (
             "waveform_12_pred" in output
             and output["waveform_12_pred"] is not None
