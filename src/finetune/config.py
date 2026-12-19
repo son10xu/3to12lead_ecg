@@ -70,6 +70,7 @@ class FinetuneConfig:
     lambda_diff: float = 5.0
     lambda_mse: float = 0.5
     lambda_phys: float = 0.5           # Active automatically when derive_limb_leads=False
+    skip_final_test: bool = False      # Validation-only ablations
 
     # 7. Runtime & Logging
     device: str = "auto"
@@ -174,6 +175,8 @@ class FinetuneConfig:
 
     @classmethod
     def from_dict(cls, data: dict):
+        if data.get('lambda_amp', 0) != 0:
+            raise ValueError('Amplitude loss is no longer supported; use the original fine-tuning losses.')
         valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
         d = {k: v for k, v in data.items() if k in valid_fields}
         if "observed_leads" in d:

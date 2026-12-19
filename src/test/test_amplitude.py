@@ -1,0 +1,181 @@
+import math
+import contextlib
+import io
+from pathlib import Path
+import sys
+import unittest
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from finetune.amplitude import CenteredRMSAmplitudeLoss
+from finetune.amplitude_metrics import amplitude_metrics, cluster_summary
+from finetune.loss import ECGFinetuneLoss
+from finetune.evaluator import FinetuneEvaluator
+from model.encoder.torch_stft import ECGSTFT
+from finetune.config import FinetuneConfig
+from finetune.bima_protocol import ProtocolEvaluator
+
+
+class AmplitudeLossTests(unittest.TestCase):
+    def setUp(self):
+        torch.manual_seed(42)
+        self.target = torch.randn(9, 400)
+        self.mask = torch.ones(1, 12, dtype=torch.bool)
+        self.mask[:, [0, 1, 7]] = False
+
+    def output(self, pred, target=None):
+        return {'waveform_pred': pred, 'waveform_target': self.target if target is None else target,
+                'model_mask': self.mask, 'eval_mask': self.mask}
+
+    def test_scale_and_gradient(self):
+        pred = (.5 * self.target).requires_grad_()
+        loss = CenteredRMSAmplitudeLoss()(pred, self.target)
+        self.assertAlmostEqual(loss.item(), math.log(2), places=5)
+        loss.backward()
+        self.assertTrue(torch.isfinite(pred.grad).all())
+        self.assertGreater(pred.grad.abs().sum().item(), 0)
+        self.assertLess((pred.grad * self.target).sum().item(), 0)  # descent increases gain
+
+    def test_flat_amp_precision_and_nonfinite(self):
+        for dtype in (torch.float32, torch.float16):
+            pred = torch.zeros(2, 100, dtype=dtype, requires_grad=True)
+            loss = CenteredRMSAmplitudeLoss()(pred, torch.zeros_like(pred))
+            self.assertEqual(loss.dtype, torch.float32)
+            self.assertEqual(loss.item(), 0)
+            loss.backward()
+            self.assertTrue(torch.isfinite(pred.grad).all())
+        with torch.autocast('cpu', dtype=torch.bfloat16):
+            pred = (.4 * self.target).requires_grad_()
+            loss = CenteredRMSAmplitudeLoss()(pred, self.target)
+        loss.backward()
+        self.assertEqual(loss.dtype, torch.float32)
+        self.assertTrue(torch.isfinite(pred.grad).all())
+        with self.assertRaises(ValueError):
+            CenteredRMSAmplitudeLoss()(torch.full((1, 20), float('nan')), torch.ones(1, 20))
+
+    def test_original_loss_exact_arithmetic_and_gradient(self):
+        pred = (.8 * self.target).requires_grad_()
+        criterion = ECGFinetuneLoss(valid_start=10, valid_length=300)
+        actual = criterion(self.output(pred))['total']
+        p, t = pred[:, 10:310], self.target[:, 10:310]
+        expected = (2 * criterion.time_loss(p,t) + .5 * criterion.peak_loss(p,t) +
+                    25 * criterion.freq_loss(p,t) + 5 * criterion.diff_loss(p,t) +
+                    .5 * criterion.mse_loss(p,t) + p.new_zeros(()))
+        self.assertTrue(torch.equal(actual, expected))
+        a = torch.autograd.grad(actual, pred, retain_graph=True)[0]
+        b = torch.autograd.grad(expected, pred)[0]
+        self.assertTrue(torch.equal(a, b))
+
+    def test_no_amplitude_loss_in_training_api(self):
+        self.assertNotIn('amp', ECGFinetuneLoss(valid_length=300)(self.output(self.target)))
+        with self.assertRaises(TypeError):
+            ECGFinetuneLoss(lambda_amp=.1)
+        with self.assertRaises(ValueError):
+            FinetuneConfig.from_dict({'lambda_amp': .1})
+
+    def test_original_loss_valid_samples_only(self):
+        pred = (.5 * self.target).requires_grad_()
+        criterion = ECGFinetuneLoss(valid_start=10, valid_length=300)
+        loss = criterion(self.output(pred))['total']
+        loss.backward()
+        self.assertFalse(pred.grad[:, :10].any())
+        self.assertFalse(pred.grad[:, 310:].any())
+        self.assertGreater(pred.grad[4:, 10:310].abs().sum().item(), 0)
+        changed = pred.detach().clone()
+        changed[:, :10] = 100
+        changed[:, 310:] = -100
+        self.assertTrue(torch.equal(criterion(self.output(changed))['total'], loss))
+
+
+class MetricTests(unittest.TestCase):
+    def setUp(self):
+        t = np.sin(np.arange(2000) * 2 * np.pi / 100).astype(np.float32)
+        self.t = np.tile(t, (2, 12, 1))
+
+    def test_old_metrics_and_known_ratios(self):
+        p = .5 * self.t
+        metrics = amplitude_metrics(p, self.t)
+        legacy = FinetuneEvaluator.compute_metrics(torch.from_numpy(p), torch.from_numpy(self.t))
+        for key in legacy:
+            np.testing.assert_array_equal(metrics[key], legacy[key].numpy())
+        for key in ['amplitude_ratio', 'std_ratio', 'rms_ratio', 'peak_to_peak_ratio']:
+            np.testing.assert_allclose(metrics[key], .5, atol=1e-6)
+        np.testing.assert_allclose(metrics['pearson'], 1, atol=1e-6)
+        np.testing.assert_allclose(metrics['snr_db'], 20 * np.log10(2), atol=1e-6)
+        np.testing.assert_allclose(metrics['prd'], 50, atol=1e-5)
+        np.testing.assert_allclose(metrics['standardized_rmse'], .5, atol=1e-6)
+        np.testing.assert_allclose(metrics['amplitude_ratio_below_one'], 1)
+
+    def test_padding_and_dc_bias(self):
+        p = .5 * self.t + 2
+        baseline = amplitude_metrics(p, self.t)
+        pp = np.pad(p, ((0,0),(0,0),(0,2096)), constant_values=999)
+        tt = np.pad(self.t, ((0,0),(0,0),(0,2096)), constant_values=-999)
+        padded = amplitude_metrics(pp, tt)
+        for key in baseline:
+            np.testing.assert_array_equal(baseline[key], padded[key])
+        np.testing.assert_allclose(baseline['std_ratio'], .5, atol=1e-6)
+        np.testing.assert_allclose(baseline['mean_amplitude_bias'], 2, atol=1e-6)
+        self.assertTrue((baseline['rms_ratio'] > 1).all())
+        with self.assertRaises(ValueError):
+            amplitude_metrics(p, self.t, valid_start=-1)
+
+    def test_flat_and_perfect(self):
+        flat = amplitude_metrics(np.zeros_like(self.t), np.zeros_like(self.t))
+        self.assertTrue(np.isnan(flat['amplitude_ratio']).all())
+        perfect = amplitude_metrics(self.t, self.t)
+        self.assertTrue(np.isposinf(perfect['snr_db']).all())
+        summary = cluster_summary(perfect, ['a','b'], bootstrap=5)
+        self.assertEqual(summary['snr_db']['positive_infinite_pairs'], 24)
+        self.assertIsNone(summary['snr_db']['value'])
+
+    def test_cluster_ci_does_not_resample_individual_windows(self):
+        # One ECG -> CI deliberately undefined, even with many windows/leads.
+        metrics = amplitude_metrics(.5*self.t, self.t)
+        summary = cluster_summary(metrics, ['same','same'], bootstrap=20)
+        self.assertIsNone(summary['amplitude_ratio']['ci95'])
+        a = cluster_summary(metrics, ['a','b'], bootstrap=20, seed=42)
+        b = cluster_summary(metrics, ['a','b'], bootstrap=20, seed=42)
+        self.assertEqual(a, b)
+        self.assertEqual(a['amplitude_ratio']['ci95'], [.5,.5])
+
+    def test_stft_linear_amplitude_not_zscore(self):
+        stft = ECGSTFT()
+        x = torch.from_numpy(self.t[:1,:1])
+        torch.testing.assert_close(stft(2*x), 2*stft(x))
+
+    def test_protocol_evaluator_preserves_legacy_and_adds_physical_metrics(self):
+        import pandas as pd
+        from torch.utils.data import Dataset, DataLoader
+
+        class Samples(Dataset):
+            manifest = pd.DataFrame({'ecg_id': [1, 2], 'window': [0, 1]})
+            def __len__(self):
+                return 2
+            def __getitem__(self, i):
+                t = torch.sin(torch.arange(2000) * 2 * torch.pi / 100)
+                return torch.nn.functional.pad(t.repeat(12, 1), (0, 2096))
+
+        class ScaledModel(torch.nn.Module):
+            def reconstruct(self, x):
+                p = .8 * x
+                p[:, [0, 1, 7]] = x[:, [0, 1, 7]]
+                return p, None
+
+        cfg = FinetuneConfig(valid_length=2000, device='cpu', precision='fp32')
+        model = ScaledModel().train()
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = ProtocolEvaluator(cfg, DataLoader(Samples(), batch_size=2)).evaluate(model)
+        self.assertTrue(model.training)
+        self.assertAlmostEqual(result['precordial_5']['pearson'], 1, places=6)
+        self.assertAlmostEqual(result['precordial_5']['rmse'], .2, places=6)
+        self.assertIsNone(result['precordial_5']['amplitude_ratio'])  # historical key unchanged
+        raw = result['raw_metrics']['precordial_5']
+        self.assertAlmostEqual(raw['amplitude_ratio']['value'], .8, places=6)
+        self.assertAlmostEqual(raw['rmse']['value'], .2 / math.sqrt(2), places=6)
+
+
+if __name__ == '__main__':
+    unittest.main()

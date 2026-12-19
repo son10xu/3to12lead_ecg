@@ -42,6 +42,7 @@ def parse_args():
     p.add_argument("--learning-rate", type=float, default=None)
     p.add_argument("--encoder-lr-scale", type=float, default=None)
     p.add_argument("--lambda-peak", type=float, default=None)
+    p.add_argument("--skip-final-test", action="store_true", default=None)
     p.add_argument("--peak-alpha", type=float, default=None)
     p.add_argument("--precision", choices=["fp32", "fp16", "bf16"], default=None)
     p.add_argument("--derive-limb-leads", dest="derive_limb_leads", action="store_true")
@@ -102,7 +103,7 @@ def main():
         "data_root", "cache_dir", "output_root", "experiment_name",
         "init_checkpoint", "epochs", "freeze_encoder_epochs",
         "batch_size", "learning_rate", "encoder_lr_scale",
-        "lambda_peak", "peak_alpha", "precision", "derive_limb_leads",
+        "lambda_peak", "skip_final_test", "peak_alpha", "precision", "derive_limb_leads",
     ):
         val = getattr(args, key)
         if val is not None:
@@ -113,10 +114,16 @@ def main():
         cfg.checkpoint_path = args.resume
 
     cfg.validate()
+    if cfg.valid_length == 2000 and PTBXL400Dataset.__name__ != 'WindowDataset':
+        raise ValueError('5 s checkpoint requires finetune.bima_protocol and its protocol cache; '
+                         'the generic PTBXL loader uses a different filter/window order.')
+    if not cfg.resume and not args.eval_only:
+        if any((cfg.checkpoint_dir / name).exists() for name in ('best.pt', 'last.pt')):
+            raise FileExistsError(f'Use a new experiment directory; existing checkpoints in {cfg.checkpoint_dir}')
     cfg.create_directories()
     FinetuneTrainer.set_seed(cfg.seed)
 
-    splits_needed = ("test",) if args.eval_only else ("train", "val", "test")
+    splits_needed = ("test",) if args.eval_only else (("train", "val") if cfg.skip_final_test else ("train", "val", "test"))
     if cfg.cache_dir is not None:
         if is_main_process():
             build_ptbxl_cache(
@@ -149,12 +156,13 @@ def main():
     if cfg.init_checkpoint is not None and not cfg.resume:
         model.load_pretrained(cfg.init_checkpoint)
 
-    test_ds = _limit(
-        PTBXL400Dataset(cfg.data_root, "test", cfg.cache_dir, cfg.valid_length, cfg.signal_length, bp),
-        cfg.max_test_samples,
-        cfg.seed + 2,
-    )
-    test_loader = DataLoader(test_ds, batch_size=cfg.batch_size, shuffle=False, num_workers=cfg.num_workers, pin_memory=cfg.pin_memory)
+    test_ds = None
+    if args.eval_only or not cfg.skip_final_test:
+        test_ds = _limit(
+            PTBXL400Dataset(cfg.data_root, "test", cfg.cache_dir, cfg.valid_length, cfg.signal_length, bp),
+            cfg.max_test_samples, cfg.seed + 2,
+        )
+        test_loader = DataLoader(test_ds, batch_size=cfg.batch_size, shuffle=False, num_workers=cfg.num_workers, pin_memory=cfg.pin_memory)
 
     # Zero-shot / Eval-only mode (for Ablation A0 & A1 on PTB-XL Fold 10)
     if args.eval_only:
@@ -180,7 +188,7 @@ def main():
         cfg.seed + 1,
     )
 
-    print(f"\n[DATA] Train(Folds 1-8)={len(train_ds)} | Val(Fold 9)={len(val_ds)} | Test(Fold 10)={len(test_ds)}")
+    print(f"\n[DATA] Train(Folds 1-8)={len(train_ds)} | Val(Fold 9)={len(val_ds)} | Test(Fold 10)={len(test_ds) if test_ds is not None else 'not loaded'}")
 
     sampler = DistributedSampler(train_ds, shuffle=True, seed=cfg.seed, drop_last=False) if get_world_size() > 1 else None
     train_loader = DataLoader(
@@ -217,6 +225,10 @@ def main():
 
     (cfg.output_dir / "history.json").write_text(json.dumps(history, indent=4), encoding="utf-8")
     plot_history(history, cfg.figure_dir)
+
+    if cfg.skip_final_test:
+        print('Validation-only run complete; test split was not loaded or evaluated.')
+        return
 
     print("\n===== FINAL TEST EVALUATION (PTB-XL FOLD 10) =====")
     best_val = trainer.load_best()

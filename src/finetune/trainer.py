@@ -239,6 +239,8 @@ class FinetuneTrainer:
             torch.cuda.synchronize(self.device)
 
         t0 = time.perf_counter()
+        if not hasattr(self, "session_started"):
+            self.session_started = t0
         loss_sums = {k: 0.0 for k in self.LOSS_KEYS}
         total_samples = 0
         grad_sum = 0.0
@@ -315,13 +317,24 @@ class FinetuneTrainer:
                 lr_enc = 0.0 if encoder_frozen else self.optimizer.param_groups[0]["lr"]
                 lr_dec = self.optimizer.param_groups[1]["lr"]
                 vram = torch.cuda.max_memory_allocated(self.device) / 1024**2 if self.device.type == "cuda" else 0.0
+                elapsed_now = time.perf_counter() - t0
+                seconds_per_batch = elapsed_now / (batch_idx + 1)
+                eta_epoch = seconds_per_batch * (num_batches - batch_idx - 1)
+                session_elapsed = time.perf_counter() - self.session_started
+                def clock_text(seconds):
+                    seconds = max(0, int(seconds))
+                    return f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+                # Frozen encoder speed cannot predict the full-backpropagation stage.
+                eta_run = "pending-unfreeze" if encoder_frozen and self.config.epochs > self.config.freeze_encoder_epochs else clock_text(eta_epoch + seconds_per_batch * num_batches * (self.config.epochs-self.epoch-1))
                 print(
                     f"Epoch {self.epoch + 1:02d}/{self.config.epochs:02d} | "
                     f"Batch {batch_idx + 1:04d}/{num_batches:04d} | Step {self.global_step:05d} | "
                     f"Total {losses['total'].item():.5f} | Time {losses['time'].item():.5f} | "
                     f"Peak {losses['peak'].item():.5f} | Freq {losses['freq'].item():.5f} | "
                     f"Diff {losses['diff'].item():.5f} | MSE {losses['mse'].item():.5f} | "
-                    f"Grad {grad_norm:.3f} | LR(e/d) {lr_enc:.1e}/{lr_dec:.1e} | VRAM {vram:.0f} MiB",
+                    f"Grad {grad_norm:.3f} | LR(e/d) {lr_enc:.1e}/{lr_dec:.1e} | VRAM {vram:.0f} MiB | "
+                    f"Elapsed {clock_text(session_elapsed)} | {seconds_per_batch:.3f}s/batch | "
+                    f"ETA epoch {clock_text(eta_epoch)} | ETA train~ {eta_run} (excl. eval/upload)",
                     flush=True,
                 )
 
@@ -339,6 +352,7 @@ class FinetuneTrainer:
         return metrics
 
     def fit(self, val_evaluator=None) -> dict:
+        self.session_started = time.perf_counter()
         while self.epoch < self.config.epochs:
             train_m = self.train_one_epoch()
             self.history["train"].append(train_m)
