@@ -209,12 +209,24 @@ class MetricTests(unittest.TestCase):
 
         cfg = FinetuneConfig(valid_length=2000, device='cpu', precision='fp32')
         model = ScaledModel().train()
-        with contextlib.redirect_stdout(io.StringIO()):
+        console = io.StringIO()
+        with contextlib.redirect_stdout(console):
             result = ProtocolEvaluator(cfg, DataLoader(Samples(), batch_size=2)).evaluate(model)
         self.assertTrue(model.training)
         self.assertAlmostEqual(result['precordial_5']['pearson'], 1, places=6)
         self.assertAlmostEqual(result['precordial_5']['rmse'], .2, places=6)
-        self.assertIsNone(result['precordial_5']['amplitude_ratio'])  # historical key unchanged
+        for group in ('precordial_5', 'all_9_missing'):
+            self.assertAlmostEqual(result[group]['amplitude_ratio'], .8, places=6)
+            self.assertAlmostEqual(result[group]['prd'], 20, places=4)
+        for lead, metrics in result['per_lead'].items():
+            self.assertAlmostEqual(metrics['amplitude_ratio'], .8, places=6, msg=lead)
+            self.assertAlmostEqual(metrics['prd'], 20, places=4, msg=lead)
+        self.assertAlmostEqual(result['all_12_leads']['amplitude_ratio'], .85, places=6)
+        self.assertAlmostEqual(result['all_12_leads']['prd'], 15, places=4)
+        avr_line = next(line for line in console.getvalue().splitlines() if line.startswith('aVR '))
+        self.assertIn('Amp: 0.800000', avr_line)
+        self.assertIn('20.00%', avr_line)
+        self.assertNotIn('N/A', avr_line)
         raw = result['raw_metrics']['precordial_5']
         self.assertAlmostEqual(raw['amplitude_ratio']['value'], .8, places=6)
         self.assertAlmostEqual(raw['rmse']['value'], .2 / math.sqrt(2), places=6)

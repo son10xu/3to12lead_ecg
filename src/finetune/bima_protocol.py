@@ -132,13 +132,24 @@ class ProtocolEvaluator(FinetuneEvaluator):
         for name, ix in groups.items():
             result[name] = summarize(p[:,ix],a[:,ix],r[:,ix],ids,1000 if is_test and name!='all_12_leads' else 0)
         result['per_lead'] = {self.config.missing_leads[j]: summarize(p[:,[i]],a[:,[i]],r[:,[i]],ids) for j,i in enumerate(groups['all_9_missing'])}
-        # Additional physical-mV diagnostics; do not change historical protocol metrics.
+        # Physical-mV diagnostics; preserve protocol MAE/RMSE/PCC.
         raw_values = {k: np.concatenate(v) for k, v in raw_values.items()}
         result['raw_metrics'] = {
             name: cluster_summary({k: v[:, ix] for k, v in raw_values.items()}, ids, bootstrap=0)
             for name, ix in {**groups, **{lead: [STANDARD_LEADS.index(lead)]
                                          for lead in self.config.missing_leads}}.items()
         }
+        # The shared printer/plots read these top-level fields. Previously they
+        # stayed None even though the raw evaluator had already computed them.
+        # Use unscaled valid waveforms: PRD depends on the target's raw energy.
+        for name in groups:
+            for key in ("amplitude_ratio", "prd"):
+                result[name][key] = result['raw_metrics'][name][key]['value']
+        for lead, metrics in result['per_lead'].items():
+            for key in ("amplitude_ratio", "prd"):
+                metrics[key] = result['raw_metrics'][lead][key]['value']
+        result['amplitude_ratio_definition'] = 'Mean per-window peak-to-peak prediction/target ratio on valid raw mV waveforms'
+        result['prd_definition'] = 'Mean per-window 100 * ||prediction-target||_2 / ||target||_2 on valid raw mV waveforms'
         if is_test:
             out = self.config.output_dir
             np.savez_compressed(out/'protocol_test_pairs.npz',pcc=p,mae=a,rmse=r,record_id=ids,window=manifest.window.to_numpy())
