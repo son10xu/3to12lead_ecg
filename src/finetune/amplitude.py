@@ -1,4 +1,4 @@
-"""Standalone experimental regularizer; NOT used by the fine-tuning pipeline."""
+"""Amplitude regularizers for valid waveform pairs in mV."""
 import torch
 from torch import nn
 
@@ -31,3 +31,29 @@ class CenteredRMSAmplitudeLoss(nn.Module):
             prms = (pvar[keep] + self.eps ** 2).sqrt()
             trms = (tvar[keep] + self.eps ** 2).sqrt()
             return ((prms + self.eps).log() - (trms + self.eps).log()).abs().mean()
+
+
+class LogStdAmplitudeLoss(nn.Module):
+    """Mean absolute log SD ratio, one term per window/lead pair.
+
+    Population SD over time; epsilon is added AFTER SD, exactly as in the
+    objective. No flat-target masking or extra variance smoothing. FP32 keeps
+    statistics stable under autocast. Waveform losses must retain morphology.
+    """
+
+    def __init__(self, eps: float = 1e-6):
+        super().__init__()
+        import math
+        if not math.isfinite(eps) or eps <= 0:
+            raise ValueError("amp_eps must be finite and positive")
+        self.eps = eps
+
+    def forward(self, pred, target):
+        if pred.shape != target.shape or pred.ndim != 2 or pred.shape[-1] < 2 or pred.shape[0] == 0:
+            raise ValueError("Expected matching nonempty [pairs, valid_samples>=2] tensors")
+        with torch.autocast(device_type=pred.device.type, enabled=False):
+            p = pred.float()
+            t = target.detach().float()
+            psd = p.std(dim=-1, correction=0)
+            tsd = t.std(dim=-1, correction=0)
+            return ((psd + self.eps).log() - (tsd + self.eps).log()).abs().mean()

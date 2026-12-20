@@ -5,6 +5,7 @@ from model.loss.time_loss import TimeLoss
 from model.loss.mse_loss import WaveformMSELoss
 from model.loss.derivative_loss import DerivativeLoss
 from model.loss.frequency_loss import FrequencyLoss
+from .amplitude import LogStdAmplitudeLoss
 from .limb_physics import einthoven_goldberger_residual
 
 
@@ -52,9 +53,13 @@ class ECGFinetuneLoss(nn.Module):
         n_fft: int = 256,
         win_length: int = 160,
         hop_length: int = 40,
+        lambda_amp: float = 0.0,
+        amp_eps: float = 1e-6,
     ):
         super().__init__()
         self.valid_slice = slice(valid_start, valid_start + valid_length)
+        self.lambda_amp = lambda_amp
+        self.amp_loss = LogStdAmplitudeLoss(eps=amp_eps)
         self.lambda_time = lambda_time
         self.lambda_peak = lambda_peak
         self.lambda_freq = lambda_freq
@@ -73,6 +78,7 @@ class ECGFinetuneLoss(nn.Module):
         pred = output["waveform_pred"][:, sl]
         target = output["waveform_target"][:, sl]
 
+        loss_amp = self.amp_loss(pred, target) if self.lambda_amp > 0 else pred.new_zeros(())
         loss_time = self.time_loss(pred, target)
         loss_peak = self.peak_loss(pred, target) if self.lambda_peak > 0 else pred.new_zeros(())
         loss_freq = self.freq_loss(pred, target) if self.lambda_freq > 0 else pred.new_zeros(())
@@ -91,10 +97,13 @@ class ECGFinetuneLoss(nn.Module):
         w_mse = self.lambda_mse * loss_mse
         w_phys = self.lambda_phys * loss_phys
 
-        total = w_time + w_peak + w_freq + w_diff + w_mse + w_phys
+        w_amp = self.lambda_amp * loss_amp
+        total = w_time + w_peak + w_freq + w_diff + w_mse + w_phys + w_amp
 
         return {
             "total": total,
+            "amp": loss_amp,
+            "weighted_amp": w_amp,
             "time": loss_time,
             "peak": loss_peak,
             "freq": loss_freq,

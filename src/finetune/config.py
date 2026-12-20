@@ -1,6 +1,7 @@
 from dataclasses import dataclass, asdict
 from pathlib import Path
 import json
+import math
 import os
 import torch
 
@@ -69,6 +70,8 @@ class FinetuneConfig:
     lambda_freq: float = 25.0
     lambda_diff: float = 5.0
     lambda_mse: float = 0.5
+    lambda_amp: float = 0.0            # Opt-in log SD ratio; old configs remain baseline
+    amp_eps: float = 1e-6              # mV; added to population SD
     lambda_phys: float = 0.5           # Active automatically when derive_limb_leads=False
     skip_final_test: bool = False      # Validation-only ablations
 
@@ -142,6 +145,10 @@ class FinetuneConfig:
         return tuple(lead for lead in STANDARD_LEADS if lead not in obs)
 
     def validate(self) -> None:
+        if not math.isfinite(self.lambda_amp) or self.lambda_amp < 0:
+            raise ValueError("lambda_amp must be finite and nonnegative")
+        if not math.isfinite(self.amp_eps) or self.amp_eps <= 0:
+            raise ValueError("amp_eps must be finite and positive")
         if self.sampling_rate != 400 or self.signal_length != 4096:
             raise ValueError("Model requires 400 Hz and signal_length=4096.")
         if self.valid_start < 0 or self.valid_length < 256 or (self.valid_start + self.valid_length) > self.signal_length:
@@ -175,8 +182,6 @@ class FinetuneConfig:
 
     @classmethod
     def from_dict(cls, data: dict):
-        if data.get('lambda_amp', 0) != 0:
-            raise ValueError('Amplitude loss is no longer supported; use the original fine-tuning losses.')
         valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
         d = {k: v for k, v in data.items() if k in valid_fields}
         if "observed_leads" in d:

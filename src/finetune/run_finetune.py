@@ -41,6 +41,8 @@ def parse_args():
     p.add_argument("--batch-size", type=int, default=None)
     p.add_argument("--learning-rate", type=float, default=None)
     p.add_argument("--encoder-lr-scale", type=float, default=None)
+    p.add_argument("--lambda-amp", type=float, default=None)
+    p.add_argument("--amp-eps", type=float, default=None)
     p.add_argument("--lambda-peak", type=float, default=None)
     p.add_argument("--skip-final-test", action="store_true", default=None)
     p.add_argument("--peak-alpha", type=float, default=None)
@@ -103,7 +105,7 @@ def main():
         "data_root", "cache_dir", "output_root", "experiment_name",
         "init_checkpoint", "epochs", "freeze_encoder_epochs",
         "batch_size", "learning_rate", "encoder_lr_scale",
-        "lambda_peak", "skip_final_test", "peak_alpha", "precision", "derive_limb_leads",
+        "lambda_amp", "amp_eps", "lambda_peak", "skip_final_test", "peak_alpha", "precision", "derive_limb_leads",
     ):
         val = getattr(args, key)
         if val is not None:
@@ -212,6 +214,8 @@ def main():
         lambda_diff=cfg.lambda_diff,
         lambda_mse=cfg.lambda_mse,
         lambda_phys=cfg.lambda_phys,
+        lambda_amp=cfg.lambda_amp,
+        amp_eps=cfg.amp_eps,
         derive_limb_leads=cfg.derive_limb_leads,
     )
 

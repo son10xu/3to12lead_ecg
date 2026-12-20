@@ -1,5 +1,15 @@
 # Audit biên độ 3to12lead_ecg
 
+> Cập nhật 2026-12-20: theo yêu cầu mới, đã bật lại tích hợp amplitude loss bằng
+> `LogStdAmplitudeLoss`: mean absolute log ratio của population SD, epsilon cộng
+> sau SD đúng công thức yêu cầu. Notebook Kaggle mặc định `lambda_amp=0.05`,
+> `amp_eps=1e-6` mV; config source mặc định 0 để tương thích baseline cũ.
+> Các đoạn bên dưới nói “không amplitude loss” mô tả trạng thái audit 2026-12-19.
+> Module CenteredRMSAmplitudeLoss cũ vẫn là thử nghiệm riêng, không dùng trong
+> training. Notebook có phân tích công thức và kế hoạch so sánh validation.
+> Đã qua 16 unit tests và kiểm tra cú pháp/source nhúng notebook; chưa chạy
+> fine-tune Kaggle hoặc đo cải thiện chất lượng, môi trường hiện tại không có CUDA.
+
 Ngày kiểm tra: 2026-12-19. Phạm vi: các đường chạy hoạt động trong `src/dataset`,
 `src/model`, `src/train`, `src/finetune`, các script evaluation ở root, pipeline
 phân loại `finetune_ptbxl`, và notebook Kaggle (kể cả cell nhúng source).

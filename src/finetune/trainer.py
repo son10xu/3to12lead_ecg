@@ -22,9 +22,9 @@ from train.distributed import (
 class FinetuneTrainer:
 
     LOSS_KEYS = (
-        "total", "time", "peak", "freq", "diff", "mse", "phys",
+        "total", "time", "peak", "freq", "diff", "mse", "phys", "amp",
         "weighted_time", "weighted_peak", "weighted_freq",
-        "weighted_diff", "weighted_mse", "weighted_phys",
+        "weighted_diff", "weighted_mse", "weighted_phys", "weighted_amp",
     )
 
     def __init__(self, config, model, criterion, train_loader):
@@ -332,6 +332,7 @@ class FinetuneTrainer:
                     f"Total {losses['total'].item():.5f} | Time {losses['time'].item():.5f} | "
                     f"Peak {losses['peak'].item():.5f} | Freq {losses['freq'].item():.5f} | "
                     f"Diff {losses['diff'].item():.5f} | MSE {losses['mse'].item():.5f} | "
+                    f"Amp {losses['amp'].item():.5f} (weighted {losses['weighted_amp'].item():.5f}) | "
                     f"Grad {grad_norm:.3f} | LR(e/d) {lr_enc:.1e}/{lr_dec:.1e} | VRAM {vram:.0f} MiB | "
                     f"Elapsed {clock_text(session_elapsed)} | {seconds_per_batch:.3f}s/batch | "
                     f"ETA epoch {clock_text(eta_epoch)} | ETA train~ {eta_run} (excl. eval/upload)",

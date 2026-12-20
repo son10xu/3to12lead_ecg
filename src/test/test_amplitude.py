@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from finetune.amplitude import CenteredRMSAmplitudeLoss
+from finetune.amplitude import CenteredRMSAmplitudeLoss, LogStdAmplitudeLoss
 from finetune.amplitude_metrics import amplitude_metrics, cluster_summary
 from finetune.loss import ECGFinetuneLoss
 from finetune.evaluator import FinetuneEvaluator
@@ -68,12 +68,55 @@ class AmplitudeLossTests(unittest.TestCase):
         b = torch.autograd.grad(expected, pred)[0]
         self.assertTrue(torch.equal(a, b))
 
-    def test_no_amplitude_loss_in_training_api(self):
-        self.assertNotIn('amp', ECGFinetuneLoss(valid_length=300)(self.output(self.target)))
-        with self.assertRaises(TypeError):
-            ECGFinetuneLoss(lambda_amp=.1)
-        with self.assertRaises(ValueError):
-            FinetuneConfig.from_dict({'lambda_amp': .1})
+    def test_amplitude_config_roundtrip(self):
+        cfg = FinetuneConfig.from_dict({'lambda_amp': .05, 'amp_eps': 1e-5})
+        cfg.validate()
+        self.assertEqual(FinetuneConfig.from_dict(cfg.to_dict()).lambda_amp, .05)
+        self.assertEqual(FinetuneConfig.from_dict({}).lambda_amp, 0)
+        for key, value in [('lambda_amp', -1), ('lambda_amp', float('nan')),
+                           ('amp_eps', 0), ('amp_eps', float('inf'))]:
+            with self.assertRaises(ValueError):
+                FinetuneConfig.from_dict({key: value}).validate()
+
+    def test_log_std_formula_and_gradient(self):
+        for gain in (.5, 1., 2., -1.):
+            pred = (gain * self.target + 3).requires_grad_()
+            loss = LogStdAmplitudeLoss()(pred, self.target)
+            expected = torch.log((pred.std(-1, correction=0) + 1e-6) /
+                                 (self.target.std(-1, correction=0) + 1e-6)).abs().mean()
+            torch.testing.assert_close(loss, expected)
+            loss.backward()
+            self.assertTrue(torch.isfinite(pred.grad).all())
+            if gain == .5:
+                self.assertLess((pred.grad * self.target).sum().item(), 0)
+            if gain == 2.:
+                self.assertGreater((pred.grad * self.target).sum().item(), 0)
+        for dtype in (torch.float32, torch.float16, torch.bfloat16):
+            pred = torch.zeros(2, 100, dtype=dtype, requires_grad=True)
+            for target in (torch.zeros_like(pred), torch.ones_like(pred),
+                           torch.linspace(-1, 1, 100).repeat(2, 1)):
+                loss = LogStdAmplitudeLoss()(pred, target)
+                loss.backward()
+                self.assertEqual(loss.dtype, torch.float32)
+                self.assertTrue(torch.isfinite(loss))
+                self.assertTrue(torch.isfinite(pred.grad).all())
+
+    def test_amp_integration_and_padding(self):
+        pred = (.5 * self.target).requires_grad_()
+        base = ECGFinetuneLoss(valid_start=10, valid_length=300)(self.output(pred))
+        criterion = ECGFinetuneLoss(valid_start=10, valid_length=300, lambda_amp=.05)
+        losses = criterion(self.output(pred))
+        expected = LogStdAmplitudeLoss()(pred[:, 10:310], self.target[:, 10:310])
+        torch.testing.assert_close(losses['amp'], expected)
+        torch.testing.assert_close(losses['total'], base['total'] + .05 * expected)
+        losses['weighted_amp'].backward()
+        self.assertFalse(pred.grad[:, :10].any())
+        self.assertFalse(pred.grad[:, 310:].any())
+        self.assertTrue(torch.isfinite(pred.grad).all())
+        changed = pred.detach().clone()
+        changed[:, :10] = 100
+        changed[:, 310:] = -100
+        torch.testing.assert_close(criterion(self.output(changed))['amp'], expected)
 
     def test_original_loss_valid_samples_only(self):
         pred = (.5 * self.target).requires_grad_()
