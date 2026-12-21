@@ -1,6 +1,10 @@
 # ECG Dual ↔ LeXT-Net: triển khai và audit
 
-## Trạng thái
+## Cửa sổ 10 giây
+
+Khởi tạo từ Part 17. Không resume checkpoint 5 giây. Cache mới dùng khóa riêng. Với Fold 1, 10 epoch và batch hiệu dụng 8, mỗi epoch tuning có 1.985 lần cập nhật dự kiến thay vì 3.969. Các split có số ECG lẻ cần NUM_GPUS=1 để tránh lặp mẫu.
+
+## Trạng thái lần kiểm tra cũ
 
 Đã triển khai pipeline và notebook; chưa chạy fine-tuning 10 epoch hoặc báo cáo benchmark. Không có checkpoint Part 17 được xác minh trong môi trường hiện tại. Không có CUDA khả dụng. Không tạo `best.pt`, `last.pt` hay số liệu thực nghiệm giả.
 
@@ -41,10 +45,10 @@ Train giữ toàn bộ phần bù test. Validation là `ceil(10% số bệnh nh�
 
 | Fold 1 | ECG | Bệnh nhân | Windows dự kiến |
 |---|---:|---:|---:|
-| train | 17.646 | 15.096 | 35.292 |
-| inner_train | 15.876 | 13.586 | 31.752 |
-| val | 1.770 | 1.510 | 3.540 |
-| test | 4.153 | 3.773 | 8.306 |
+| train | 17.646 | 15.096 | 17.646 |
+| inner_train | 15.876 | 13.586 | 15.876 |
+| val | 1.770 | 1.510 | 1.770 |
+| test | 4.153 | 3.773 | 4.153 |
 
 Cache chỉ được tạo sau khi chọn CSV. Key gồm version, fold, split, manifest hash, sampling rate, filter order/config/scope, window length, padded length và dtype. Cache BiMa không được sử dụng. Không loại flat/saturated/PCC thấp. Lỗi đọc waveform được ghi vào `cache/.../exclusions.csv` và dừng; phải sửa dữ liệu trước khi tiếp tục, không tự thay cohort test.
 
@@ -54,20 +58,20 @@ Cache chỉ được tạo sau khi chọn CSV. Key gồm version, fold, split, m
 - Giữ batch/GPU=2, accumulation=2, freeze encoder 2 epoch, cosine/warmup của FinetuneTrainer gốc, precision FP16. Effective batch trên 2 GPU = 8 windows.
 - Loss chính xác: time=2, peak=1.5, peak_alpha=2, freq=25, diff=5, mse=3, phys=0.5, amp=0.05, amp_eps=1e-6. Notebook cũ thực tế dùng mặc định peak/mse=0.5; hai hệ số này được đặt theo yêu cầu mới, không sửa công thức.
 - Physics config vẫn 0.5; **implementation gốc tự đặt effective coefficient=0 khi derive_limb_leads=True**. Không thay quy tắc này. Log cả phys raw/weighted bằng 0.
-- Amplitude Loss giữ `mean(abs(log(sd_pred+eps)-log(sd_target+eps)))`, population SD, FP32, chỉ valid 2000. Không sửa flat-target behavior.
+- Amplitude Loss giữ `mean(abs(log(sd_pred+eps)-log(sd_target+eps)))`, population SD, FP32, chỉ valid 4000. Không sửa flat-target behavior.
 - Không tạo Teacher/EMA/predictor. Nạp riêng Student encoder và decoder, strict=True; kiểm tra namespace, missing/unexpected/shape mismatch; bỏ có chủ đích teacher và latent predictor của pretraining.
 - TUNING chỉ đọc waveform inner_train/val; manifest metadata test được kiểm tra để phát hiện overlap, không dùng test signal/metric. Validation đầy đủ, không subset 1024 cũ.
 - FINAL_REFIT khởi tạo mới từ pretrained; train toàn bộ train.csv với epoch chốt trước; không validation/best. Evaluation chỉ chấp nhận last.pt đã hoàn tất epoch cố định.
 - Resume lưu optimizer/scheduler/scaler/RNG từng rank, epoch, next batch, thống kê epoch dở. Dừng thời gian ở optimizer boundary; đổi world size hoặc hyperparameter quan trọng bị từ chối. Bị kill đột ngột chỉ khôi phục tới checkpoint định kỳ gần nhất. Giữ cả best.pt của phiên tuning trước nếu cần historical best.
 - Rank 0 ghi checkpoint atomic (`flush`, `fsync`, `os.replace`); log raw/weighted mọi loss, ETA, LR, VRAM mỗi 50 batch. Full validation chạy một lần trên rank 0 rồi broadcast, không padded distributed evaluation sampler.
 
-Preprocessing giữ thứ tự notebook gốc: records500 mV → Butterworth order 3 zero-phase 0.5–40Hz trên 10s → hai đoạn 5s → resample_poly 500→400 → valid 2000 → right-pad 4096. Cache mới dùng float32 thay float16 để tránh thêm sai số lượng tử. Đây là thay đổi độ chính xác lưu trữ, không thay filter, model hoặc loss. Không zscore signal Dual.
+Mỗi ECG là một cửa sổ liên tục. records500 mV → Butterworth order 3 zero-phase 0.5–40Hz trên 10s → resample_poly 500→400 → valid 4000 → right-pad 4096. Cache mới dùng float32 thay float16 để tránh thêm sai số lượng tử. Đây là thay đổi độ chính xác lưu trữ, không thay filter, model hoặc loss. Không zscore signal Dual.
 
 ## 4. Đánh giá
 
-LeXT v2 EGV2 thật dùng lead indices [0,1,7]. Model chỉ nhận zscore của ba observed leads; không cần missing-target stats ở inference. LeXT dùng 100Hz/10s. Dual model dùng 400Hz/5s, filter zero-phase đã thấy cả 10s. Không tuyên bố temporal context và preprocessing giống nhau.
+LeXT v2 EGV2 thật dùng lead indices [0,1,7]. Model chỉ nhận zscore của ba observed leads; không cần missing-target stats ở inference. LeXT dùng 100Hz/10s. Dual model dùng 400Hz/10s. Hai model vẫn khác bước tiền xử lý.
 
-Ghép prediction Dual window0 + window1 sau khi cắt valid2000, rồi `resample_poly(1,4)` trên cả 10s, tạo grid 1000 mẫu. Reference chung lấy records100 mV bằng logic loader gốc; không thay reference theo model. Một manifest/order dùng cho hai model; lỗi dữ liệu dừng cả cặp.
+Bỏ 96 mẫu padding cuối dự đoán Dual, rồi `resample_poly(1,4)` trên cả 10s, tạo grid 1000 mẫu. Reference chung lấy records100 mV bằng logic loader gốc; không thay reference theo model. Một manifest/order dùng cho hai model; lỗi dữ liệu dừng cả cặp.
 
 - A_MORPHOLOGY (primary): PCC từng ECG/lead; standardized MAE/RMSE chuẩn hóa prediction và reference độc lập **chỉ trong metric**.
 - B_DEPLOYABLE_MV: chỉ ECG Dual có mV output không cần target stats.
